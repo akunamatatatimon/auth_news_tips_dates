@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Маршрут с остановками</title>
+
+  <!-- PWA -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#f1ff6b">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+
+  <!-- Яндекс.Карты -->
+  <script src="https://api-maps.yandex.ru/2.1/?apikey=b75394c7-c0df-4d4d-a682-f995746a1566&lang=ru_RU" defer></script>
+
+  <style>
+    :root{ --bg:#f7f8fb; --card:#f1f3f7; --border:#e3e6ee; --text:#222; --muted:#6b7280; --accent:#f1ff6b; --radius:16px; --shadow:0 8px 24px rgba(0,0,0,.06) }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+    .container{max-width:960px;margin:32px auto;padding:0 16px}
+    h1{margin:0 0 16px}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);margin-bottom:18px}
+    .row{display:flex;justify-content:space-between;gap:12px;padding:14px 0;border-bottom:1px solid var(--border)}
+    .row:last-child{border-bottom:none}
+    .k{color:var(--muted)} .v{font-weight:600}
+    label{display:block;font-size:13px;color:var(--muted);margin:10px 0 6px}
+    input[type="number"]{width:100%;height:44px;border:1px solid var(--border);border-radius:12px;background:#fff;padding:0 14px;font-size:16px;outline:none}
+    input:focus{border-color:#cfd6ea;box-shadow:0 0 0 3px rgba(99,102,241,.08)}
+    .btn{display:inline-flex;align-items:center;justify-content:center;min-width:220px;height:52px;margin-top:14px;background:var(--accent);color:#111;font-weight:600;border:none;border-radius:16px;cursor:pointer;box-shadow:var(--shadow)}
+    .btn.secondary{min-width:260px}
+    .fine{font-size:12px;color:#6b7280;margin-top:6px}
+    #map{height:520px;border-radius:16px;border:1px solid var(--border);overflow:hidden}
+    .stops{display:flex;flex-direction:column;gap:10px;margin-top:6px}
+    .stop{display:flex;gap:10px;align-items:center;background:#fff;border:1px solid var(--border);border-radius:12px;padding:8px 10px}
+    .stop.dragging{opacity:.6}
+    .grab{width:28px;display:flex;align-items:center;justify-content:center;font-size:18px;cursor:grab;color:#9aa0a6}
+    .stop input{flex:1;border:none;outline:none;font-size:16px;height:36px}
+    .stop .x{border:none;background:#f3f4f6;border-radius:10px;padding:6px 10px;cursor:pointer}
+    .toolbar{display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
+    .row-inline{display:flex;align-items:center;gap:10px}
+    #installBtn{display:none}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Расчет стоимости маршрута</h1>
+
+    <div class="card">
+    <h3>Введите остановки на маршруте</h3>
+
+      <div id="stopsList" class="stops"></div>
+
+      <div class="toolbar">
+        <button id="addStopBtn" class="btn" type="button">+ Добавить остановку</button>
+      </div>
+
+      <div class="row-inline">
+        <input id="editOnMap" type="checkbox">
+        <label for="editOnMap" style="margin:0">Редактировать маршрут на карте (добавлять точки кликом, перетаскивать маркеры)</label>
+      </div>
+
+      <label for="cons">Расход топлива на 100 км, л.</label>
+      <input id="cons" type="number" step="0.1" value="7"/>
+
+      <label for="price">Цена топлива, ₽/л</label>
+      <input id="price" type="number" step="0.1" value="55"/>
+
+      <div class="toolbar">
+        <button id="buildBtn" class="btn" type="button">Построить и рассчитать</button>
+        <button id="resetBtn" class="btn secondary" type="button">Сбросить</button>
+        <button id="installBtn" class="btn secondary" type="button">Установить приложение</button>
+      </div>
+      <div class="fine">Геокодирование и маршрутизация: Яндекс.Карты JS API 2.1</div>
+    </div>
+
+    <div id="resultCard" class="card" aria-live="polite" style="display:none">
+      <div class="row"><span class="k">Старт</span><span id="rFrom" class="v"></span></div>
+      <div class="row"><span class="k">Финиш</span><span id="rTo" class="v"></span></div>
+      <div class="row"><span class="k">Расстояние</span><span id="rDist" class="v"></span></div>
+      <div class="row"><span class="k">Время в пути</span><span id="rTime" class="v"></span></div>
+      <div class="row"><span class="k">Стоимость поездки</span><span id="rCost" class="v"></span></div>
+    </div>
+
+    <div id="map" class="card" style="padding:0"></div>
+  </div>
+
+  <script>
+    /* ---------- PWA кнопка установки ---------- */
+    let deferredPrompt;
+    const installBtn = document.getElementById('installBtn');
+    window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; installBtn.style.display='inline-flex'; });
+    installBtn.addEventListener('click', async () => { if(!deferredPrompt) return; deferredPrompt.prompt(); await deferredPrompt.userChoice; deferredPrompt=null; installBtn.style.display='none'; });
+    if('serviceWorker' in navigator){ window.addEventListener('load', ()=> navigator.serviceWorker.register('./sw.js')); }
+  </script>
+
+  <script>
+    // ---------- Глобальные ----------
+    const REGION_BOUNDS = [[53.6,35.5],[55.0,38.2]];
+    let map, multiRoute, ymapsReady = false;
+    let idCounter = 0;
+    let stopsList; // присвоим после DOMContentLoaded
+    const pendingSuggestInputs = [];
+    const $ = s => document.querySelector(s);
+
+    // ---------- Утилиты ----------
+    function formatKm(km){ return km>=100?`${km.toFixed(0)} км`:`${km.toFixed(1)} км`; }
+    function formatTime(sec){ sec=Math.round(sec); const h=Math.floor(sec/3600), m=Math.round((sec%3600)/60); return h>0?`${h} ч ${m} мин`:`${m} мин`; }
+
+    // Надёжное подключение Suggest: ждём ymaps и присутствия инпута в DOM
+    function attachSuggest(inputEl){
+      const tryMount = () => {
+        // если Яндекс ещё не готов — отложим
+        if(!(window.ymaps && ymapsReady)){
+          if(!pendingSuggestInputs.includes(inputEl)) pendingSuggestInputs.push(inputEl);
+          return;
+        }
+        // если инпут ещё не в DOM — подождём animation frame
+        if(!inputEl.isConnected){
+          requestAnimationFrame(tryMount);
+          return;
+        }
+        if(inputEl._sv) return; // уже подключён
+        const provider = { suggest:(q,opt)=> ymaps.suggest(q,{results:8,boundedBy:REGION_BOUNDS,...opt}) };
+        inputEl._sv = new ymaps.SuggestView(inputEl,{provider});
+      };
+      tryMount();
+    }
+
+    function detachSuggest(inputEl){
+      try{ inputEl._sv?.destroy?.(); }catch(e){}
+      inputEl._sv = null;
+    }
+
+    function createStopRow(value=''){
+      const row = document.createElement('div');
+      row.className='stop'; row.draggable=true; row.dataset.id=(++idCounter).toString();
+
+      const grab = document.createElement('span'); grab.className='grab'; grab.textContent='☰';
+      const input = document.createElement('input'); input.placeholder='Например: Тула, Кремль'; input.value=value;
+      const del = document.createElement('button'); del.className='x'; del.type='button'; del.title='Удалить остановку'; del.textContent='✕';
+
+      row.append(grab,input,del);
+      stopsList.append(row);
+
+      // ВАЖНО: подключаем Suggest ТОЛЬКО после вставки в DOM
+    //   attachSuggest(input);
+
+      del.addEventListener('click',()=>{ detachSuggest(input); row.remove(); });
+      row.addEventListener('dragstart',e=>{row.classList.add('dragging'); e.dataTransfer.effectAllowed='move';});
+      row.addEventListener('dragend',()=>row.classList.remove('dragging'));
+      return row;
+    }
+
+    // Drag&Drop порядка — защищённый insertBefore
+    function onStopsDragOver(e){
+      e.preventDefault();
+      const container = e.currentTarget;
+      const dragging = container.querySelector('.dragging');
+      if(!dragging) return;
+      const after = getDragAfterElement(container, e.clientY);
+      if(after) container.insertBefore(dragging, after);
+      else container.appendChild(dragging);
+    }
+    function getDragAfterElement(container,y){
+      const els=[...container.querySelectorAll('.stop:not(.dragging)')];
+      let closest = { offset: Number.NEGATIVE_INFINITY, element: null };
+      for(const child of els){
+        const box = child.getBoundingClientRect();
+        const offset = y - box.top - box.height/2;
+        if(offset < 0 && offset > closest.offset) closest = { offset, element: child };
+      }
+      return closest.element;
+    }
+
+    function getStops(){ return [...stopsList.querySelectorAll('input')].map(i=>i.value.trim()).filter(Boolean); }
+
+    function geocodeOne(q){
+      return ymaps.geocode(q,{results:1,boundedBy:REGION_BOUNDS,strictBounds:false})
+        .then(res=>{ const g=res.geoObjects.get(0); if(!g) throw new Error(`Адрес не найден: ${q}`); return {name:g.getAddressLine(), coords:g.geometry.getCoordinates()}; });
+    }
+
+    function reset(){
+      if(multiRoute){ map.geoObjects.remove(multiRoute); multiRoute=null; }
+      $('#resultCard').style.display='none';
+    }
+
+    function recalcFromActiveRoute(){
+      const r = multiRoute && multiRoute.getActiveRoute(); if(!r) return;
+      const distM=r.properties.get('distance').value;
+      const timeS=(r.properties.get('durationInTraffic')||r.properties.get('duration')).value;
+      const distKm=distM/1000;
+      const cons=Math.max(0, parseFloat($('#cons').value||'0'));
+      const price=Math.max(0, parseFloat($('#price').value||'0'));
+      const cost=Math.round((distKm*cons/100)*price);
+
+      const wps = multiRoute.getWayPoints();
+      const fromName = wps.get(0)?.properties.get('address') || 'Старт';
+      const toName   = wps.get(wps.getLength()-1)?.properties.get('address') || 'Финиш';
+
+      $('#rFrom').textContent = fromName;
+      $('#rTo').textContent   = toName;
+      $('#rDist').textContent = formatKm(distKm);
+      $('#rTime').textContent = formatTime(timeS);
+      $('#rCost').textContent = cost.toLocaleString('ru-RU')+' ₽';
+      $('#resultCard').style.display = '';
+    }
+
+    async function build(){
+      try{
+        if(!ymapsReady){ alert('Карта ещё загружается. Попробуйте через секунду.'); return; }
+        const raw = getStops();
+        if(raw.length<2) throw new Error('Нужно минимум две остановки');
+
+        const places = await Promise.all(raw.map(geocodeOne));
+        const coords = places.map(p=>p.coords);
+
+        if(multiRoute){ map.geoObjects.remove(multiRoute); multiRoute=null; }
+        multiRoute = new ymaps.multiRouter.MultiRoute(
+          { referencePoints: coords, params:{ routingMode:'auto' } },
+          { boundsAutoApply:true, routeActiveStrokeWidth:6, wayPointVisible:true }
+        );
+
+        multiRoute.model.events.add('requestsuccess', recalcFromActiveRoute);
+        multiRoute.model.events.add('requestfail', e => {
+          const err=e.get('error'); alert('Маршрут не построен: ' + (err?.message || 'ошибка сервиса/ключа/адресов'));
+        });
+
+        map.geoObjects.add(multiRoute);
+        try{ map.setBounds(multiRoute.getBounds(), {checkZoomRange:true, zoomMargin:40}); }catch(e){}
+
+        if(document.getElementById('editOnMap').checked) startEditor();
+      }catch(e){ alert(e.message || 'Ошибка'); }
+    }
+
+    function startEditor(){
+      if(!multiRoute) return;
+      try{
+        multiRoute.editor.start({ addWayPoints:true, removeWayPoints:true, dragWayPoints:true });
+      }catch(e){}
+    }
+
+    // ---------- Инициализация после готовности DOM ----------
+    document.addEventListener('DOMContentLoaded', () => {
+      stopsList = document.getElementById('stopsList');
+
+      // стартовые 2 строки
+      createStopRow('Тула, Токарева 83');
+      createStopRow('Тула, Кремль');
+
+      // кнопки
+      document.getElementById('addStopBtn').addEventListener('click', ()=>createStopRow());
+      document.getElementById('resetBtn').addEventListener('click', reset);
+      document.getElementById('buildBtn').addEventListener('click', build);
+
+      // DnD
+      stopsList.addEventListener('dragover', onStopsDragOver);
+
+      // Enter → построить
+      document.addEventListener('keydown', e => {
+        if(e.key==='Enter' && document.activeElement.tagName==='INPUT'){ e.preventDefault(); build(); }
+      });
+    });
+
+    // ---------- Когда загрузится скрипт Яндекса ----------
+    window.addEventListener('load', () => {
+      if(window.ymaps && ymaps.ready){
+        ymaps.ready(() => {
+          ymapsReady = true;
+          map = new ymaps.Map('map', { center:[54.2,37.6], zoom:9 });
+
+          // Подключаем Suggest ко всем отложенным инпутам (с проверкой DOM)
+          const clones = pendingSuggestInputs.slice();
+          pendingSuggestInputs.length = 0;
+          clones.forEach(inp => attachSuggest(inp));
+        });
+      }
+    });
+  </script>
+</body>
+</html>
